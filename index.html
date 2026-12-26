@@ -136,6 +136,24 @@ dialog::backdrop{background:#0b251d78;backdrop-filter:blur(3px)}
 @media(max-width:370px){#source span+span{display:none}}
 #report{line-height:1.65;height:min(47vh,410px);resize:vertical;padding:15px}
 .intro .actions{flex-shrink:0;flex-wrap:wrap}
+#gap{position:relative;font-size:12px;font-weight:620;color:#d1e4d9;padding:3px 0;border-radius:0;gap:5px}
+#gap:hover{background:none;color:var(--leaf);text-decoration:underline}
+#gap:focus-visible{outline-color:var(--leaf)}
+#gap .icon{width:14px;height:14px}
+#filterCount:not(:empty){display:block;padding:6px 2px 0;color:var(--muted)}
+#preview .caution{font-size:13px;margin-bottom:14px}
+.modal details{padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.modal details summary{cursor:pointer;font-weight:700}
+.modal details .flex,#breakdown .flex{padding:6px 0}
+#breakdown .subtotal{padding-top:12px}
+#breakdown + p{margin:18px 0}
+#breakdown .money,.modal details .money{white-space:normal;overflow-wrap:anywhere;text-align:right}
+#summary .stat{min-width:0}
+#detail .topline h2{min-width:0}
+@media(max-width:500px){
+  #gap{font-size:11px;padding:1px 0;gap:3px}
+  .modal{padding:20px}
+}
 </style>
 </head>
 <body>
@@ -180,7 +198,7 @@ dialog::backdrop{background:#0b251d78;backdrop-filter:blur(3px)}
 'use strict';
 const Counterfoil = (() => {
   function fields(raw) {
-    const text = raw.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').trimEnd();
+    const text = raw.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
     if (!text || text.includes('\u0000')) throw Error('Choose a UTF-8 CSV file.');
     const header = text.split('\n')[0];
     const separator = [',', ';', '\t'].sort((a,b) => header.split(b).length - header.split(a).length)[0];
@@ -308,20 +326,38 @@ const Counterfoil = (() => {
     }
     return {bank,ledger,groups,links,currency:bank[0].currency};
   }
+  // Eligibility applies to every component of a payout. Never let file order
+  // break a tie. A second plausible counterpart makes a lead ambiguous.
+  function nearby(row,group) {
+    return group.low>=row.day-3 && group.high<=row.day+3;
+  }
   function hints(row,spare) {
-    // Offer an explanation for a suspected typing error, never change a value.
-    const ref = row.ref || row.batch;
-    const same=ref&&spare.find(g=>ref===(g.batch || g.rows[0].ref));
-    if (!same || same.amount===row.amount) return {};
+    const ref=row.ref||row.batch;
+    if(!ref) return {};
+    const candidates=spare.filter(g=>nearby(row,g) && ref===(g.batch||g.rows[0].ref));
+    if(candidates.length>1) return {ambiguous:candidates.length};
+    const same=candidates[0];
+    if(!same || same.amount===row.amount) return {};
+    // An equal amount could already explain this payment. Require the reviewer
+    // to check that lead before offering a multi-part explanation.
+    if(spare.some(g=>g.amount===row.amount && nearby(row,g))) return {};
     const a=String(row.amount), b=String(same.amount);
     const diffs=Array.from(a).flatMap((c,i)=>c===b[i]?[]:[i]);
     const [i,j]=diffs;
     if (a.length===b.length && diffs.length===2 && i+1===j && a[i]===b[j] && a[j]===b[i])
       return {transposition:true,group:same};
-    const rest=spare.filter(g=>g!==same && g.amount===row.amount-same.amount &&
-      g.low>=row.day-3 && g.high<=row.day+3);
+    const rest=spare.filter(g=>g!==same && g.amount===row.amount-same.amount && nearby(row,g));
     if(rest.length===1) return {split:[same,rest[0]]};
     return {group:same};
+  }
+  function difference(book) {
+    const used=new Set(Array.from(book.links.values()).flatMap(link=>link.ids));
+    const bank=book.bank.filter(b=>!book.links.has(b.id));
+    const ledger=book.groups.filter(g=>!used.has(g.id));
+    const openBank=total(bank), openLedger=total(ledger);
+    const delta=total(book.bank)-total(book.ledger);
+    if(openBank-openLedger!==delta) throw Error('Linked totals differ. Reload the source files.');
+    return {bank,ledger,openBank,openLedger,delta};
   }
   function claim(book,bankId,ids) {
     const b=book.bank.find(r=>r.id===bankId);
@@ -359,13 +395,13 @@ const Counterfoil = (() => {
     return lines.join('\r\n')+'\r\n';
   }
   function brief(book) {
-    const used=new Set(Array.from(book.links.values()).flatMap(l=>l.ids));
-    const free=book.groups.filter(g=>!used.has(g.id));
-    const open=book.bank.filter(b=>!book.links.has(b.id));
+    const {bank:open,ledger:free,openBank,openLedger,delta}=difference(book);
     const unit=book.currency||'$';
     const lines=['COUNTERFOIL  /  '+unit,
       book.links.size+' of '+book.bank.length+' bank rows linked',
-      'Bank minus ledger  '+amountText(total(book.bank)-total(book.ledger)),
+      'Open bank total  '+amountText(openBank),
+      'Unlinked ledger total  '+amountText(openLedger),
+      'Bank minus ledger  '+amountText(delta),
       '', 'OPEN BANK ROWS  /  '+open.length];
     const line=s=>s.replace(/\s+/g,' ').trim();
     function append(item){
@@ -376,9 +412,10 @@ const Counterfoil = (() => {
     for(const g of free)counts.set(g.amount,(counts.get(g.amount)||0)+1);
     for(const row of open) {
       append(row);
-      const {split,transposition,group}=hints(row,free);
+      const {split,transposition,group,ambiguous}=hints(row,free);
       const count=counts.get(row.amount)||0;
       if(count>1)lines.push('Check '+count+' groups with this amount.');
+      else if(ambiguous)lines.push('Check '+ambiguous+' nearby groups with this reference.');
       else if(transposition)lines.push('Possible digit swap against '+group.id+' ('+amountText(group.amount)+').');
       else if(split)lines.push('Check a possible split across '+split.map(g=>g.id).join(' and ')+'.');
       else if(group)lines.push('Check the amount against '+group.id+'.');
@@ -390,7 +427,7 @@ const Counterfoil = (() => {
     if(!open.length&&!free.length)lines.push('','No open items.');
     return lines.join('\n')+'\n';
   }
-  return {parse,book,total,claim,audit,hints,brief};
+  return {parse,book,total,claim,audit,hints,brief,difference,nearby};
 })();
 if(typeof module!=='undefined') module.exports=Counterfoil;
 </script>
@@ -404,6 +441,15 @@ const money = n => (n<0?'−':'') + (data.currency==='CAD'||data.currency==='USD
 const cash = n => '<span class="money">'+money(n)+'</span>';
 const fmt = s => new Date(s).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
 const E = Counterfoil;
+// Search using original fields as well as displayed totals and amounts.
+function amountMatches(cents,query) {
+  let q=query.replaceAll('−','-').replaceAll('$','').replaceAll(',','').trim();
+  if(!/^-?[0-9]+(?:[.][0-9]{0,2})?$/.test(q)) return false;
+  const n=(cents/100).toFixed(2);
+  return n.includes(q);
+}
+const reference=r=>r.id.startsWith('B') ? (r.ref||r.batch) : (r.batch||r.ref);
+const identifiers=r=>r.ref&&r.batch ? 'Ref '+r.ref+' · Batch '+r.batch : reference(r);
 let data, demo, current, tab, spare, byGroup, undo=[], chosen=new Set(), toastTimer;
 function announce(line) {
   $('toast').textContent=line;
@@ -431,17 +477,18 @@ function load(pair,sample) {
 }
 function draw() {
   const count=data.links.size, all=data.bank.length;
-  const linked=new Set(Array.from(data.links.values()).flatMap(l=>l.ids));
-  spare=data.groups.filter(g=>!linked.has(g.id));
+  const balance=E.difference(data);
+  spare=balance.ledger;
   const unpaired=spare.reduce((sum,g)=>sum+g.rows.length,0);
   const n=Math.min(all,40);
   const percent=count/all;
   const meter=Array.from({length:n},(_,i)=>'<i class="'+(i<Math.round(percent*n)?'yes':'')+'"></i>').join('');
-  const delta=E.total(data.bank)-E.total(data.ledger);
+  const delta=balance.delta;
   const sum=(key,num,note)=>'<div class="stat"><h3>'+key+'</h3><span class="big">'+num+'</span><small>'+note+'</small></div>';
   $('summary').innerHTML='<div class="stat"><h3>Bank rows matched</h3><div class="big">'+count+' of '+all+'</div><div aria-hidden="true" class="meter">'+meter+'</div></div>'+
     sum('Needs review',all-count,'Open bank rows')+sum('Unlinked ledger',unpaired,spare.length+' available groups')+
-    sum('Net difference'+(data.currency?' · '+data.currency:''),money(delta),'Bank minus ledger');
+    sum('Net difference'+(data.currency?' · '+data.currency:''),money(delta),'<button id="gap" aria-label="Explain difference, bank minus ledger">Bank minus ledger '+icon('next')+'</button>');
+  $('gap').onclick=explainDifference;
   const tabs={All:all,Open:all-count,Matched:count,Ledger:spare.length};
   $('tabs').innerHTML=Object.entries(tabs).map(([k,v])=>'<button data-tab="'+k+'" aria-pressed="'+(tab===k)+'" class="tab '+(tab===k?'on':'')+'">'+k+' <b>'+v+'</b></button>').join('');
   $('origin').textContent=tab==='Ledger'?'Unlinked ledger groups':'Bank statement';
@@ -450,7 +497,7 @@ function draw() {
 function listItems(){
   const query=$('query').value.trim().toLowerCase();
   return (tab==='Ledger'?spare:data.bank.filter(b=>tab==='All'||(tab==='Matched')===data.links.has(b.id)))
-    .filter(x=>!query || (x.rows||[x]).some(r=>[r.desc,r.id,r.date,r.ref,r.batch,data.notes.get(x.id),r.amount/100].join(' ').toLowerCase().includes(query)));
+    .filter(x=>!query || amountMatches(x.amount,query) || (x.rows||[x]).some(r=>amountMatches(r.amount,query)||[r.desc,r.id,r.date,r.ref,r.batch,data.notes.get(x.id),r.amount/100].join(' ').toLowerCase().includes(query)));
 }
 function mark(id){
   const kind=id[0]==='L'?'free':data.links.has(id)?'linked':'open';
@@ -461,33 +508,46 @@ function drawList(keepSelection=false){
   if (!keepSelection && !rows.some(x=>x.id===current)) { current=rows[0]?.id; chosen.clear(); }
   $('list').innerHTML=rows.length?rows.map(x=>{
     const r=x.rows?.[0]||x;
-    const brief=fmt(r.date)+' · '+x.id+(r.batch||r.ref?' · '+esc(r.batch||r.ref):'')+(data.notes.has(x.id)?' · Note':'');
+    const brief=fmt(r.date)+' · '+x.id+(r.batch||r.ref?' · '+esc(identifiers(r)):'')+(data.notes.has(x.id)?' · Note':'');
     return '<button class="row '+(current===x.id?'selected':'')+'" data-row="'+x.id+'" aria-pressed="'+(current===x.id)+'">'+mark(x.id)+'<span class="item">'+esc(x.title||x.desc)+'<small>'+brief+'</small></span>'+cash(x.amount)+'</button>';
   }).join(''):'<p class="empty">'+($('query').value?'No results. Try a shorter search.':'Nothing left here.')+'</p>';
 }
 function receipt(rows,label){
-  return '<div class="receipt"><div class="kicker">'+esc(label)+'</div><div class="lines">'+rows.map(r=>'<div class="flex"><div class="item">'+esc(r.desc)+'<small>'+esc(r.id+' · '+r.date+' '+r.ref)+'</small></div>'+cash(r.amount)+'</div>').join('')+'</div><div class="flex subtotal"><strong>Ledger total</strong>'+cash(E.total(rows))+'</div></div>';
+  return '<div class="receipt"><div class="kicker">'+esc(label)+'</div><div class="lines">'+rows.map(r=>'<div class="flex"><div class="item">'+esc(r.desc)+'<small>'+esc(r.id+' · '+r.date+' '+identifiers(r))+'</small></div>'+cash(r.amount)+'</div>').join('')+'</div><div class="flex subtotal"><strong>Ledger total</strong>'+cash(E.total(rows))+'</div></div>';
 }
 function picker(row) {
-  const score=g=>(row.ref&&row.ref===(g.batch||g.rows[0].ref)?8:0)+(g.amount===row.amount?4:0)+(g.low<=row.day+3&&g.high>=row.day-3?1:0);
+  const score=g=>(reference(row)&&reference(row)===reference(g.rows[0])?8:0)+(g.amount===row.amount?4:0)+(E.nearby(row,g)?2:0);
   const ranked=spare.slice().sort((a,b)=>score(b)-score(a)||Math.abs(row.amount-a.amount)-Math.abs(row.amount-b.amount));
   const exact=ranked.filter(g=>g.amount===row.amount);
-  const {group:close,transposition,split}=E.hints(row,spare);
+  const {group:close,transposition,split,ambiguous}=E.hints(row,spare);
   let hint='No clear match. Select one or more ledger groups to check a split payment.';
   if(exact.length>1) hint=exact.length+' groups have this amount. Check your source records before choosing one.';
+  else if(ambiguous) hint=ambiguous+' nearby groups share this reference. Compare their dates and amounts before linking.';
   else if(transposition) hint='Possible digit swap. '+money(close.amount)+' and '+money(row.amount)+' share a reference. Check the original record before editing either file.';
   else if(split) hint='Possible split. '+esc(split[0].title)+' and '+esc(split[1].title)+' add up exactly. Verify the two entries before linking.';
   else if(close && close.amount!==row.amount) hint='Same reference, different amount. Check a '+money(Math.abs(close.amount-row.amount))+' gap or select more ledger rows.';
   else if(exact.length===1) hint='An amount agrees, but the date, reference or ownership needs a closer look.';
   let html='<h3 class="warn">Needs a decision</h3><p class="explain">'+hint+'</p>';
-  if(split) html+='<button class="border small" id="suggest" style="margin-bottom:12px">Preview these two entries '+icon('next')+'</button>';
+  if(split && exact.length<=1) html+='<button class="border small" id="suggest" style="margin-bottom:12px">Preview these two entries '+icon('next')+'</button>';
   if(!spare.length) return '<p class="explain">Every ledger item is already linked. Check the bank export or leave a note.</p>';
-  if(ranked.length>5) html+='<input type="search" aria-label="Filter available ledger" id="find" class="input" placeholder="Search available ledger rows">';
+  if(ranked.length>5) html+='<input type="search" aria-label="Filter available ledger" id="find" class="input" placeholder="Search available ledger rows"><small id="filterCount" role="status"></small>';
   html+='<div class="choices">'+ranked.map(g=>{
     const r=g.rows[0];
-    return '<label class="choice"><input type="checkbox" name="pick" value="'+g.id+'" '+(chosen.has(g.id)?'checked':'')+'><span class="item">'+esc(g.title)+'<small>'+fmt(r.date)+' · '+g.id+(g.rows.length>1?' · '+g.rows.length+' rows':r.ref?' · '+esc(r.ref):'')+'</small></span>'+cash(g.amount)+'</label>';
-  }).join('')+'</div><div class="between"><span id="balance" class="mono"></span><button id="apply" class="dark" disabled>Link selection</button></div><div id="preview"></div>';
+    return '<label class="choice"><input type="checkbox" name="pick" value="'+g.id+'" '+(chosen.has(g.id)?'checked':'')+'><span class="item">'+esc(g.title)+'<small>'+fmt(r.date)+' · '+g.id+(g.rows.length>1?' · '+g.rows.length+' rows':reference(r)?' · '+esc(identifiers(r)):'')+'</small></span>'+cash(g.amount)+'</label>';
+  }).join('')+'</div><div id="preview"></div><div class="between"><span id="balance" class="mono" role="status"></span><button id="apply" class="dark" disabled>Link selection</button></div>';
   return html;
+}
+function filterChoices() {
+  const q=$('find').value.toLowerCase().trim();
+  let visible=0;
+  document.querySelectorAll('.choice').forEach(c=>{
+    const input=c.querySelector('input'),g=byGroup.get(input.value);
+    const match=!q||input.checked||amountMatches(g.amount,q)||c.textContent.toLowerCase().includes(q)||
+      g.rows.some(r=>amountMatches(r.amount,q)||[r.id,r.date,r.ref,r.batch,r.desc].join(' ').toLowerCase().includes(q));
+    c.style.display=match?'':'none';
+    if(match)visible++;
+  });
+  $('filterCount').textContent=!q?'':visible+' shown'+(chosen.size?' · Includes '+chosen.size+' selected':'');
 }
 function calc() {
   const b=data.bank.find(r=>r.id===current);
@@ -496,14 +556,24 @@ function calc() {
   $('apply').disabled=delta!==0 || !groups.length;
   $('balance').textContent=delta===0?'Balanced':money(delta)+' left';
   $('balance').className=delta?'warn mono':'good mono';
-  $('preview').innerHTML=groups.some(g=>g.rows.length>1)?receipt(groups.flatMap(g=>g.rows),'Selection'):'';
+  const selection=groups.flatMap(g=>g.rows);
+  const outside=groups.some(g=>!E.nearby(b,g));
+  const mismatch=reference(b)&&groups.every(g=>reference(g.rows[0])!==reference(b));
+  let html='';
+  if(selection.length && ($('find') || groups.some(g=>g.rows.length>1) || outside || mismatch)){
+    html=receipt(selection,'Selected · '+groups.length+(groups.length===1?' group':' groups'));
+    if(outside || mismatch) html+='<p class="warn caution">Check before linking. '+
+      (outside?'At least one date is outside the three-day window. ':'')+
+      (mismatch?'No selected group shares this bank reference.':'')+'</p>';
+  }
+  $('preview').innerHTML=html;
 }
 function drawDetail(){
   const item=current?.[0]==='L'?byGroup.get(current):data.bank.find(x=>x.id===current);
   let html='<div class="head"><div class="kicker">'+(item?mark(item.id)+' '+(item.rows?'Ledger':'Bank')+' / '+item.id:'Review desk')+'</div><button id="undo" '+(undo.length?'':'disabled')+'>'+icon('undo')+'Undo</button></div>';
   if(item){
     const first=item.rows?.[0]||item;
-    const ref=first.batch||first.ref;
+    const ref=identifiers(first);
     const link=data.links.get(item.id);
     html+='<div class="topline"><h2>'+esc(item.title||item.desc)+'</h2>'+cash(item.amount)+'</div><div class="subtext">'+first.date+' · '+esc(ref||'No reference')+'</div>';
     if(item.rows){
@@ -566,16 +636,13 @@ $('detail').addEventListener('input',e=>{
   const x=e.target;
   if(x.name==='pick'){
     if(x.checked)chosen.add(x.value); else chosen.delete(x.value);
+    if($('find'))filterChoices();
     calc();
   } else if(x.id==='note'){
     if(x.value.trim())data.notes.set(current,x.value); else data.notes.delete(current);
     drawList(true);
   } else if(x.id==='find') {
-    const q=x.value.toLowerCase();
-    document.querySelectorAll('.choice').forEach(c=>{
-      const g=byGroup.get(c.querySelector('input').value);
-      c.style.display=c.textContent.toLowerCase().includes(q)||g.rows.some(r=>[r.ref,r.desc].join(' ').toLowerCase().includes(q))?'':'none';
-    });
+    filterChoices();
   }
 });
 function download(name,content){
@@ -584,8 +651,27 @@ function download(name,content){
   document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),3000);
 }
 $('export').onclick=()=>download('counterfoil-'+(demo?'example-':'')+'review.csv',E.audit(data));
+function explainDifference(){
+  const {bank,ledger,openBank,openLedger,delta}=E.difference(data);
+  const item=(label,n)=>'<div class="flex"><span>'+label+'</span>'+cash(n)+'</div>';
+  const clear=bank.length===0 && ledger.length===0;
+  const statement=clear?'Every source row is linked.':delta===0?'The open totals cancel out. The records still need review.':'Each approved link removes the same signed amount from both sides. The difference stays the same.';
+  const unit=data.currency?' · '+esc(data.currency):'';
+  modal('<div class="kicker">Net difference'+unit+'</div><h2>Explain the gap</h2>'+
+    '<div id="breakdown" class="receipt">'+item('Open bank rows · '+bank.length,openBank)+item('Unlinked ledger groups · '+ledger.length,openLedger)+
+    '<div class="flex subtotal"><b>Bank minus ledger</b>'+cash(delta)+'</div></div><p>'+statement+'</p>'+
+    '<details><summary>Original totals</summary>'+item('Bank',E.total(data.bank))+item('Ledger',E.total(data.ledger))+'</details>'+
+    '<div class="between"><button id="close">Close</button>'+(clear?'':'<button id="seeOpen" class="dark">Review '+(bank.length?'open rows':'ledger')+' '+icon('next')+'</button>')+'</div>');
+  if($('seeOpen')) $('seeOpen').onclick=()=>{
+    $('dialog').close();selectTab(bank.length?'Open':'Ledger');
+    $('panel').scrollIntoView({block:'nearest'});
+    document.querySelector('.row.selected')?.focus({preventScroll:true});
+  };
+}
 function modal(html){
   $('dialog').querySelector('.modal').innerHTML=html;
+  $('dialog').querySelector('h2')?.setAttribute('id','modalHeading');
+  $('dialog').setAttribute('aria-labelledby','modalHeading');
   $('dialog').showModal();
   $('close').onclick=()=>$('dialog').close();
 }
@@ -606,7 +692,11 @@ $('import').onclick=()=>{
       if(files.some(x=>!x)) throw Error('Select both CSV files.');
       if(files.some(x=>x.size>2e6))throw Error('Use files smaller than 2 MB.');
       button.disabled=true;
-      const pair=await Promise.all(files.map(x=>x.text()));
+      const pair=await Promise.all(files.map(async file=>{
+        const bytes=await file.arrayBuffer();
+        try { return new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
+        catch { throw Error('Save both files as UTF-8 before importing.'); }
+      }));
       if(button!==$('run')||!$('dialog').open)return;
       load(pair,false);
       $('dialog').close(); announce('Imported and compared both files');
