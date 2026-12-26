@@ -170,7 +170,7 @@ dialog::backdrop{background:#0b251d78;backdrop-filter:blur(3px)}
 <header>
 <div class="wrap nav">
   <a href="./" id="logo" aria-label="Counterfoil home"><svg width="33" height="34" viewBox="0 0 33 34" fill="none" aria-hidden="true"><path d="M30 4H16a13 13 0 0 0 0 26h14M30 11H16a6 6 0 0 0 0 12h14M16 17h14" stroke="currentColor" stroke-width="3.6"/></svg>Counterfoil</a>
-  <div class="actions"><button id="movieBtn" aria-label="Watch demo, 33 seconds">▶ 0:33</button><button id="how">How it works</button><button class="dark" id="import"><svg class="icon"><use href="#i-up"/></svg>Import CSVs</button></div>
+  <div class="actions"><button id="movieBtn" aria-label="Watch demo, 50 seconds">▶ 0:50</button><button id="how">How it works</button><button class="dark" id="import"><svg class="icon"><use href="#i-up"/></svg>Import CSVs</button></div>
 </div>
 </header>
 <main class="wrap">
@@ -998,8 +998,8 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 </pre></template>
 <dialog id="introFilm" aria-labelledby="filmTitle">
-<div class="between"><b id="filmTitle">One deposit, two entries</b><button id="hideFilm">Close ×</button></div>
-<video playsinline controls preload="none" aria-label="A 420 dollar sale and a 1.77 tip reconciled against one 421.77 deposit"></video>
+<div class="between"><b id="filmTitle">The holiday market</b><button id="hideFilm">Close ×</button></div>
+<video playsinline controls preload="none" aria-label="A fictional print shop compares two CSV files, checks fees and confirms a sale and tip."></video>
 </dialog>
 <style>
 #movieBtn{color:#15593c}
@@ -1013,6 +1013,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <script>
 {
  const dialog=document.querySelector('#introFilm'), video=dialog.querySelector('video')
+ const lines=[[0.43, 3.34, "Rosehip Press sold $740 in cards."], [3.75, 6.85, "So why is the deposit $26.90 short?"], [7.68, 10.4, "I open the bank and ledger files\nin Counterfoil."], [10.53, 12.14, "Nine of twelve rows match."], [12.74, 14.66, "Two orders, minus the processing fee."], [14.78, 16.53, "There\u2019s the missing money."], [17.24, 19.96, "Here, two entries fit the same transfer."], [20.06, 22.04, "I\u2019ll make a note to check the receipt."], [22.84, 25.86, "These digits might be swapped.\nI\u2019ll check the invoice."], [26.45, 29.62, "One deposit is $1.77 more than the sale."], [30.4, 33.1, "The tip! I check both entries\nand link them."], [34.45, 37.12, "The bank still shows $198 less."], [37.2, 39.55, "We took the same amount off both sides."], [40.29, 43.64, "Ten linked. Two questions for Monday.\nI save the brief."], [44.88, 47.67, "Counterfoil.\nBoth files stay in my browser."]]
+ if(lines.length){
+   const captions=video.addTextTrack('captions','English','en')
+   captions.mode='hidden'
+   for(const [start,end,words] of lines)captions.addCue(new VTTCue(start,end,words))
+ }
  document.querySelector('#movieBtn').onclick=()=>{
    dialog.showModal()
    if(!video.src)video.src='demo.mp4'
